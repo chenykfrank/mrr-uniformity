@@ -52,6 +52,38 @@ class ScanTests(unittest.TestCase):
         ElementTree.parse(folder / "overlay.svg")
         self.assertIn("SIMULATION", (folder / "overlay.svg").read_text())
 
+    def test_legacy_busy_before_tune_and_restore(self):
+        b = Bench(self.x, scpi=False)
+        respond = b.laser
+        states = iter([0, 0, 1, 0, 1])
+        b.laser = lambda cmd: next(states) if cmd == "*OPC?" else respond(cmd)
+        laser = TSL570(b.sessions()[0])
+        self.assertEqual(laser.tune(1309, 0), 1309)
+        self.assertEqual(laser.tune(laser.initial_nm, 0), 1310.4)
+        self.assertEqual(b.history.count("*OPC?"), 5)
+        self.assertEqual(sum(c.startswith(":WAV ") for c in b.history), 2)
+
+    def test_busy_timeout_and_invalid_status(self):
+        for status, message in [(0, "超时"), (2, "状态异常")]:
+            b = Bench(self.x)
+            respond = b.laser
+            b.laser = lambda cmd: status if cmd == "*OPC?" else respond(cmd)
+            laser = TSL570(b.sessions()[0])
+            with patch("mrr.drivers.time.monotonic", side_effect=[0, 4, 4, 4]):
+                with self.assertRaisesRegex(StopRun, message):
+                    laser.tune(1309, 0)
+
+    def test_tune_and_restore_failures_both_reported(self):
+        b = Bench(self.x, scpi=False)
+        respond = b.laser
+        b.laser = lambda cmd: 2 if cmd == "*OPC?" else respond(cmd)
+        with self.assertRaisesRegex(StopRun, "波长未确认恢复.*测量中止原因"):
+            self.measure(b)
+        self.assertIn("调谐状态异常", self.meta["measurement_error"])
+        self.assertFalse(b.on)
+        self.assertEqual(b.voltage, 0)
+        self.assertEqual(self.meta["cleanup"]["smu"], "off_confirmed")
+
     def test_reverse_wiring_tsp_legacy(self):
         b = Bench(self.x, forward=-1, tsp=True, scpi=False)
         self.a.samples = 3
@@ -77,8 +109,9 @@ class ScanTests(unittest.TestCase):
         b = Bench(self.x)
         b.reading = lambda: 6e-6
         self.a.iv_only = True
-        self.measure(b)
-        self.assertEqual(self.meta["iv"]["max_tested_abs_V"], 0)
+        with self.assertRaisesRegex(StopRun, "50%"):
+            self.measure(b)
+        self.assertEqual(b.history.count(":READ?"), 1)
         self.assertFalse(b.on)
 
     def test_preexisting_bias_untouched(self):
@@ -100,7 +133,54 @@ class ScanTests(unittest.TestCase):
         b = Bench(self.x)
         with patch("builtins.input", return_value="cancel"), self.assertRaises(StopRun):
             self.measure(b, simulated=False)
+        self.assertTrue(all(cmd.endswith("?") or cmd in (":WAV? MIN", ":WAV? MAX")
+                            for cmd in b.history))
+
+    def test_existing_errors_do_not_get_consumed_or_reconfigure_smu(self):
+        b = Bench(self.x, scpi=False)
+        respond = b.smu
+        b.smu = lambda cmd: 10 if cmd == ":SYST:ERR:COUN?" else respond(cmd)
+        with self.assertRaisesRegex(StopRun, "未读错误"):
+            self.measure(b)
+        self.assertNotIn(":SYST:ERR?", b.history)
         self.assertTrue(all(cmd.endswith("?") for cmd in b.history))
+
+    def test_error_arriving_during_confirmation_blocks_setup(self):
+        b = Bench(self.x)
+        respond = b.smu
+        counts = iter([0, 1])
+        b.smu = lambda cmd: next(counts) if cmd == ":SYST:ERR:COUN?" else respond(cmd)
+        with patch("builtins.input", return_value="RUN"), self.assertRaisesRegex(StopRun, "设置前"):
+            self.measure(b, simulated=False)
+        self.assertNotIn(":SOUR:FUNC VOLT", b.history)
+
+    def test_incompatible_laser_range_blocks_before_bias(self):
+        b = Bench(self.x, scpi=False)
+        respond = b.laser
+        b.laser = lambda cmd: "1310.0000" if cmd == ":WAV:MIN?" else respond(cmd)
+        with self.assertRaisesRegex(StopRun, "超出激光器范围"):
+            self.measure(b)
+        self.assertNotIn(":OUTP ON", b.history)
+
+    def test_high_negative_sweep_current_aborts_before_recording(self):
+        b = Bench(self.x)
+        b.reading = lambda: -5.1e-6 if b.iteration else 0
+        with self.assertRaisesRegex(StopRun, "50%"):
+            self.measure(b)
+        self.assertFalse(b.on)
+        self.assertAlmostEqual(b.nm, 1310.4)
+        self.assertEqual(len((self.path / "raw.csv").read_text().splitlines()), 1)
+
+    def test_half_limit_returns_to_zero_without_opposite_probe(self):
+        b = Bench(self.x)
+        b.reading = lambda: 5e-6 if b.voltage > 0 else 0
+        self.a.iv_only = True
+        with self.assertRaisesRegex(StopRun, "50%"):
+            self.measure(b)
+        self.assertEqual(b.history.count(":READ?"), 4)
+        self.assertNotIn(":SOUR:VOLT -0.05", b.history)
+        self.assertFalse(b.on)
+        self.assertEqual(b.voltage, 0)
 
     def test_trip_switches_off(self):
         b = Bench(self.x)

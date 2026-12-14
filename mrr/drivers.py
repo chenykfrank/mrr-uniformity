@@ -78,8 +78,12 @@ class TSL570:
             return 10 * math.log10(p)
         return p
 
-    def wavelength(self):
-        nm = number(self.io.ask(":WAV?")) * (1e9 if self.scpi else 1)
+    def wavelength(self, bound=None):
+        command = ":WAV?"
+        if bound is not None:
+            require(bound in ("MIN", "MAX"), "未知波长边界")
+            command = f":WAV? {bound}" if self.scpi else f":WAV:{bound}?"
+        nm = number(self.io.ask(command)) * (1e9 if self.scpi else 1)
         require(500 < nm < 3000, f"波长单位异常，读到 {nm} nm")
         return nm
 
@@ -93,7 +97,16 @@ class TSL570:
     def tune(self, nm, settle):
         suffix = "nm" if self.scpi else ""
         self.io.write(f":WAV {nm:.4f}{suffix}")
-        require(number(self.io.ask("*OPC?")) == 1, "调谐未完成")
+        # Legacy firmware can return 0 immediately while the laser is tuning.
+        deadline = time.monotonic() + self.io.timeout
+        while True:
+            done = number(self.io.ask("*OPC?"))
+            if done == 1:
+                break
+            require(done == 0, f"调谐状态异常 {done}")
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, f"调谐到 {nm} nm 超时")
+            time.sleep(min(0.02, remaining))
         time.sleep(settle)
         readback = self.wavelength()
         require(abs(readback - nm) <= 0.00015, f"设定 {nm} nm，回读 {readback} nm")
@@ -133,6 +146,11 @@ class K2450:
     def limit(self):
         return number(self.query(":SOUR:VOLT:ILIM?", "smu.source.ilimit.level"))
 
+    def error_count(self):
+        count = number(self.query(":SYST:ERR:COUN?", "eventlog.getcount(eventlog.SEV_ERROR)"))
+        require(count.is_integer() and count >= 0, "2450 错误计数异常")
+        return int(count)
+
     def verify_functions(self):
         if self.tsp:
             valid = self.flag("", "smu.source.func == smu.FUNC_DC_VOLTAGE") and \
@@ -149,6 +167,8 @@ class K2450:
     def set_bias(self, volts, amps):
         require(not self.on(), "设置前请先关闭 2450 输出")
         require(volts == 0 and 0 < amps <= 10e-6, "必须从零偏开始，限流不超过 10 µA")
+        pending = self.error_count()
+        require(not pending, f"2450 设置前已有 {pending} 条错误，请先检查事件日志和远程错误队列")
         commands = (
             ["smu.source.func = smu.FUNC_DC_VOLTAGE", "smu.measure.func = smu.FUNC_DC_CURRENT",
              "smu.measure.unit = smu.UNIT_AMP", "smu.measure.count = 1",
@@ -191,4 +211,6 @@ class K2450:
         tripped = self.flag(":SOUR:VOLT:ILIM:TRIP?", "smu.source.ilimit.tripped")
         require(not tripped and abs(value) < 0.98 * limit,
                 f"触发限流或电流达到限值的 98%，读数 {value:.6g} A")
+        require(abs(value) < 0.5 * limit,
+                f"电流达到限值的 50%，停止测量，读数 {value:.6g} A")
         return value

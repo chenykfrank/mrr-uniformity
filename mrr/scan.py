@@ -67,11 +67,19 @@ def snapshot(laser, smu):
     return dict(laser=laser.identity, smu=smu.identity, smu_language=smu.lang,
                 laser_language="SCPI" if laser.scpi else "Legacy",
                 initial_nm=laser.initial_nm, power_set_dbm=laser.power_dbm,
-                laser_output=laser.io.ask(":POW:STAT?"), smu_output=smu.on())
+                laser_output=laser.io.ask(":POW:STAT?"), smu_output=smu.on(),
+                min_nm=round(laser.wavelength("MIN"), 4), max_nm=round(laser.wavelength("MAX"), 4),
+                sweep_state=laser.io.ask(":WAV:SWE?"), smu_error_count=smu.error_count(),
+                smu_terminal=None if smu.tsp else smu.query(":ROUT:TERM?", ""))
 
 
 def measure(a, x, laser, smu, folder, meta, simulated):
     settle = 0 if simulated else a.settle_ms / 1000
+    state = meta.get("instruments") or snapshot(laser, smu)
+    if not a.iv_only:
+        require(state["min_nm"] <= x[0] and x[-1] <= state["max_nm"],
+                f"扫描区间超出激光器范围 {state['min_nm']}–{state['max_nm']} nm")
+    require(not state["smu_error_count"], "2450 已有未读错误，请先检查事件日志和远程错误队列")
     laser.ready()
     require(abs(laser.power_dbm + 5) <= 0.08, "请先手动设定激光器为 −5 dBm")
     require(abs(laser.monitor() + 5) <= 1, "当前激光器监测功率超出 −5 ± 1 dBm")
@@ -80,7 +88,7 @@ def measure(a, x, laser, smu, folder, meta, simulated):
     meta.update(limit_A=limit, bias_owner="program")
     if not a.iv_only:
         print(f"{x[0]}–{x[-1]} nm · {len(x)} 点 × {a.repeats} 轮 × {a.samples} 读数", flush=True)
-    print("光照 I–V：0 至 ±0.5 V，步进 0.05 V，限流 10 µA，接近限流时停止。")
+    print("光照 I–V：0 至 ±0.5 V，步进 0.05 V，限流 10 µA，任一读数绝对值达到 5 µA 即中止。")
     print("激光器保持 −5 dBm。推断出极性后取反偏 0.2 V，否则用 0 V。")
     if not simulated:
         print("请核对接线、光路与器件额定值。实验过程中请勿操作面板。")
@@ -129,6 +137,10 @@ def measure(a, x, laser, smu, folder, meta, simulated):
                 curves.append(curve)
                 f.flush()
                 os.fsync(f.fileno())
+        except BaseException as exc:
+            # If cleanup also fails, preserve the original measurement failure.
+            meta["measurement_error"] = f"{type(exc).__name__}: {exc}"
+            raise
         finally:
             failures = []
             if armed:
@@ -146,7 +158,10 @@ def measure(a, x, laser, smu, folder, meta, simulated):
                     failures.append(f"波长未确认恢复，请检查激光器。{exc}")
             if failures:
                 meta["cleanup"]["errors"] = failures
-                raise StopRun(" / ".join(failures))
+                message = " / ".join(failures)
+                if "measurement_error" in meta:
+                    message += f"（测量中止原因 {meta['measurement_error']}）"
+                raise StopRun(message)
     return curves
 
 

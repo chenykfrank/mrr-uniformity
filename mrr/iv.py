@@ -44,10 +44,6 @@ def characterize(smu, folder, settle):
             return mean(vals)
 
         zeros.append(sample(0))
-        if abs(zeros[-1]) >= 0.5*LIMIT_A:
-            return dict(forward_sign=None, selected_V=0.0, baseline_A=zeros[0],
-                        max_observed_abs_A=max(map(abs, all_values)), max_tested_abs_V=0.0,
-                        limit_A=LIMIT_A, illumination="on", decision="high_baseline_zero_bias")
         sign = 0
         for i in range(1, 11):
             v = i / 20
@@ -58,9 +54,7 @@ def characterize(smu, folder, settle):
             baseline = mean(zeros[-3:])
             pairs.append((readings[1] - baseline, baseline - readings[-1]))
             sign = infer(pairs, max(max(deviations), max(zeros)-min(zeros)))
-            if (sign and v >= REVERSE_V) or max(abs(n) for n in all_values) >= 0.5*LIMIT_A:
-                if v < REVERSE_V:
-                    sign = 0
+            if sign and v >= REVERSE_V:
                 break
     return dict(forward_sign=sign or None, selected_V=-sign*REVERSE_V if sign else 0.0,
                 baseline_A=mean(zeros), max_observed_abs_A=max(map(abs, all_values)),

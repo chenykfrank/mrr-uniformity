@@ -49,6 +49,9 @@ class Bench:
                 Session(Socket(b"\n", self.smu), SMU, 3, log))
 
     def laser(self, cmd):
+        if cmd in (":WAV? MIN", ":WAV? MAX", ":WAV:MIN?", ":WAV:MAX?"):
+            assert cmd.startswith(":WAV? ") == self.scpi
+            return (1260 if "MIN" in cmd else 1360) * (1e-9 if self.scpi else 1)
         if cmd.startswith(":WAV "):
             assert cmd.endswith("nm") == self.scpi
             self.nm = float(cmd.split()[1].removesuffix("nm"))
@@ -103,6 +106,7 @@ class Bench:
                     "smu.source.func == smu.FUNC_DC_VOLTAGE": True,
                     "smu.measure.func == smu.FUNC_DC_CURRENT": True,
                     "smu.measure.unit == smu.UNIT_AMP": True,
+                    ":SYST:ERR:COUN?": 0, ":ROUT:TERM?": "FRON",
                     ":SYST:ERR?": '0,"No error"', "eventlog.getcount(eventlog.SEV_ERROR)": 0}[key]
 
 
