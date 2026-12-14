@@ -46,3 +46,24 @@ python3 -m mrr --local 192.168.50.10/24 \
 
 - [Santec TSL-570 Operation Manual，§7.3 和 §7.4.3](https://www.santec.com/dcms_media/other/instruments_TSL-570-M-E.pdf#page=57)
 - [Keithley 2450 Reference Manual，LAN interface protocols](https://download.tek.com/manual/2450-901-01E_Sept_2019_Ref.pdf#page=50)
+
+## 可选 · 用 Mac 给仪器分配地址
+
+仅适用于 Mac、激光器和源表组成的独立交换机网络，USB 网卡初始设置应为使用 DHCP、自分配地址。不要接入办公网、路由器或其他上联。启动器使用 macOS 内置的 `bootpd` 和单独的临时配置，不修改系统的 `/etc/bootpd.plist`，不提供默认网关、DNS 或互联网共享。系统可以保留租约记录。
+
+1. 填好 `lab.toml`。必须包含 `local`（服务器私有 IPv4/24）、两个仪器地址、端口和超时。例如服务器用 192.168.50.10/24，激光器固定在 192.168.50.100，源表预留 192.168.50.101。
+2. 在项目目录新建 `lab-dhcp.toml`。下面全是示例值。将网卡名、网卡和仪器 MAC 替换为现场值。两份本机配置均由 Git 忽略。
+
+```toml
+interface = "en8"
+adapter_mac = "02:00:00:00:00:01"
+smu_mac = "02:00:00:00:00:02"
+laser_mac = "02:00:00:00:00:03"
+laser_auto = false
+```
+
+3. 在项目目录运行 `./start-dhcp.command --check` 检查网卡和配置，不启动服务。双击 `start-dhcp.command`，按提示确认隔离接线并在终端输入本机管理员密码。只有临时 IP 配置和系统 DHCP 服务使用管理员权限。
+4. 在 2450 上选 Auto 并按 Apply Settings。默认仅允许源表的 MAC，地址池只有 `smu_ip`。激光器保留静态地址。若两台都已切换到自动获取，先将 `laser_auto` 设为 true，预留 `smu_ip` 和紧随其后的空闲地址。两台仪器按租约中的 MAC 识别，实际地址可能与原配置不同。后续单独运行连接检查时请按面板值覆盖地址。
+5. 窗口会自动重试身份查询，已通过的设备不再查询。最多 40 轮，此后服务继续运行。保持窗口打开，实验结束按 Ctrl+C 停止服务并恢复 DHCP 客户端。若意外中断，检查 USB 网卡是否已恢复「使用 DHCP」，必要时重新插拔转接器。不要在实验中途切换网络配置。
+
+若未收到租约，核对源表背面 LAN 口与网线、网卡名和 MAC、系统是否已有 DHCP 服务。不要关闭防火墙或执行 LXI LAN Reset 来代替排查。
