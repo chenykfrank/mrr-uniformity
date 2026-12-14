@@ -16,3 +16,18 @@ class PositiveIVTests(unittest.TestCase):
                       ("0.001,1,128",1), ("nan,1,136",1), ("0.001",1)]:
             with self.subTest(raw=raw), self.assertRaises((StopRun,ValueError)):
                 checked(raw,v)
+
+    def test_negative_grid_resolves_low_voltage_rise(self):
+        x = voltage_grid('negative')
+        self.assertEqual((x[0], x[-1], len(x)), (0, -7.5, 191))
+        self.assertTrue(all(a > b for a,b in zip(x,x[1:])))
+        self.assertEqual(x[10:13],[-.5,-.51,-.52])
+        self.assertTrue(all(abs(a-b) <= .010001 for a,b in zip(x[10:60],x[11:61])))
+        with self.assertRaises(StopRun):
+            voltage_grid('unknown')
+
+    def test_negative_current_and_voltage_abort(self):
+        self.assertEqual(checked('-0.009,-0.999,136',-1),(-.009,-.999,136))
+        for r in ['-0.0098,-1,136', '-0.01,-0.92,168', '-0.001,-0.8,136']:
+            with self.assertRaises(StopRun):
+                checked(r,-1)
