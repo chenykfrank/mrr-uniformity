@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 from mrr import scan
 from mrr.analysis import analyze, peak
-from mrr.drivers import K2450, StopRun, TSL570, number
+from mrr.drivers import READ_SCPI, K2450, StopRun, TSL570, number, parse_sample
 from mrr.iv import infer
 from mrr.simulation import Bench
 
@@ -114,6 +114,7 @@ class ScanTests(unittest.TestCase):
             self.assertEqual(float(row["bias_set_V"]), 0)
             for i in range(1, 4):
                 self.assertGreaterEqual(float(row[f"sample_{i}_ms"]), 0)
+                self.assertEqual(float(row[f"sample_{i}_V"]), 0)
 
     def test_explicit_zero_bias_still_aborts_and_restores(self):
         self.a.zero_bias = True
@@ -122,7 +123,7 @@ class ScanTests(unittest.TestCase):
         b.reading = lambda: 5e-6 if b.iteration else 0
         with self.assertRaisesRegex(StopRun, "50%"):
             self.measure(b)
-        self.assertEqual(b.history.count(":READ?"), 2)
+        self.assertEqual(b.history.count(READ_SCPI), 2)
         self.assertFalse(b.on)
         self.assertAlmostEqual(b.nm, 1310.4)
 
@@ -142,7 +143,7 @@ class ScanTests(unittest.TestCase):
         self.a.iv_only = True
         with self.assertRaisesRegex(StopRun, "50%"):
             self.measure(b)
-        self.assertEqual(b.history.count(":READ?"), 1)
+        self.assertEqual(b.history.count(READ_SCPI), 1)
         self.assertFalse(b.on)
 
     def test_preexisting_bias_untouched(self):
@@ -208,10 +209,57 @@ class ScanTests(unittest.TestCase):
         self.a.iv_only = True
         with self.assertRaisesRegex(StopRun, "50%"):
             self.measure(b)
-        self.assertEqual(b.history.count(":READ?"), 4)
+        self.assertEqual(b.history.count(READ_SCPI), 4)
         self.assertNotIn(":SOUR:VOLT -0.05", b.history)
         self.assertFalse(b.on)
         self.assertEqual(b.voltage, 0)
+
+    def test_sample_requires_measured_source_and_clean_status(self):
+        for flags in (136, 200):
+            self.assertEqual(parse_sample(f"2.8E-09,-3.5E-05,{flags}", 0, 1e-5),
+                             (2.8e-9, -3.5e-5))
+        for reply in ["1e-9", "1e-9,0,128", "1e-9,0,168", "1e-9,0,8", "1e-9,0,140",
+                      "1e-9,0,152", "1e-9,0,136.5", "1e-9,nan,136", "1e-9,-0.002,136"]:
+            with self.assertRaises(StopRun):
+                parse_sample(reply, 0, 1e-5)
+
+    def test_bad_source_voltage_aborts_on_first_bad_iv_sample(self):
+        b = Bench(self.x)
+        respond = b.smu
+        b.smu = lambda cmd: "2e-10,0.02,136" if cmd == READ_SCPI else respond(cmd)
+        with self.assertRaisesRegex(StopRun, "源电压偏差"):
+            self.measure(b)
+        self.assertEqual(b.history.count(READ_SCPI), 1)
+        self.assertFalse(b.on)
+        self.assertEqual(b.voltage, 0)
+
+    def test_bias_setpoint_alone_does_not_validate_sweep(self):
+        b = Bench(self.x)
+        self.a.zero_bias = True
+        respond = b.smu
+        b.smu = lambda cmd: ("2e-10,0.03,136" if cmd == READ_SCPI and b.iteration
+                             else respond(cmd))
+        with self.assertRaisesRegex(StopRun, "源电压偏差"):
+            self.measure(b)
+        self.assertFalse(b.on)
+        self.assertAlmostEqual(b.nm, 1310.4)
+        self.assertEqual(len((self.path / "raw.csv").read_text().splitlines()), 1)
+
+    def test_trip_bit_even_with_low_current(self):
+        b = Bench(self.x)
+        b.trip = True
+        b.reading = lambda: 1e-9
+        with self.assertRaisesRegex(StopRun, "限流"):
+            self.measure(b)
+        self.assertFalse(b.on)
+
+    def test_readback_disabled_prevents_output(self):
+        b = Bench(self.x)
+        respond = b.smu
+        b.smu = lambda cmd: 0 if cmd == ":SOUR:VOLT:READ:BACK?" else respond(cmd)
+        with self.assertRaisesRegex(StopRun, "回读已启用"):
+            self.measure(b)
+        self.assertNotIn(":OUTP ON", b.history)
 
     def test_trip_switches_off(self):
         b = Bench(self.x)

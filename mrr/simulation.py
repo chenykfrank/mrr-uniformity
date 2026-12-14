@@ -3,7 +3,7 @@
 import math
 import random
 
-from .drivers import Session
+from .drivers import READ_SCPI, READ_TSP, Session
 from .instruments import LASER, SMU
 
 
@@ -79,17 +79,19 @@ class Bench:
             return "KEITHLEY INSTRUMENTS,MODEL 2450,SYNTHETIC,sim"
         if cmd == "*LANG?":
             return "TSP" if self.tsp else "SCPI"
+        if cmd == (READ_TSP if self.tsp else READ_SCPI):
+            value = self.reading()
+            return f"{value},{self.voltage},{168 if self.trip else 136}"
         assert cmd.startswith(("smu.", "print(")) == self.tsp, cmd
         key = cmd.removeprefix("print(").removesuffix(")") if cmd.startswith("print(") else cmd
-        if key in (":READ?", "smu.measure.read()"):
-            return self.reading()
         if cmd.startswith((":SOUR:VOLT ", "smu.source.level = ")):
             self.voltage = float(cmd.split()[-1])
         elif cmd.startswith((":SOUR:VOLT:ILIM ", "smu.source.ilimit.level = ")):
             self.limit = float(cmd.split()[-1])
         elif cmd.startswith((":OUTP ", "smu.source.output = ")):
             self.on = cmd.endswith("ON")
-        elif cmd in {":SOUR:FUNC VOLT", ':SENS:FUNC "CURR"', ":SENS:CURR:UNIT AMP",
+        elif cmd in {":SOUR:VOLT:READ:BACK ON", "smu.source.readback = smu.ON",
+                     ":SOUR:FUNC VOLT", ':SENS:FUNC "CURR"', ":SENS:CURR:UNIT AMP",
                      ":SENS:COUN 1", ":SOUR:VOLT:RANG 2", ":SENS:CURR:RANG:AUTO ON",
                      "smu.source.range = 2", "smu.measure.autorange = smu.ON",
                      "smu.source.func = smu.FUNC_DC_VOLTAGE",
@@ -97,7 +99,8 @@ class Bench:
                      "smu.measure.count = 1"}:
             pass
         else:
-            return {":OUTP?": int(self.on), "smu.source.output": int(self.on),
+            return {":SOUR:VOLT:READ:BACK?": 1, "smu.source.readback": 1,
+                    ":OUTP?": int(self.on), "smu.source.output": int(self.on),
                     ":SOUR:VOLT?": self.voltage, "smu.source.level": self.voltage,
                     ":SOUR:VOLT:ILIM?": self.limit, "smu.source.ilimit.level": self.limit,
                     ":SOUR:VOLT:ILIM:TRIP?": int(self.trip), "smu.source.ilimit.tripped": self.trip,

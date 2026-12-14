@@ -18,7 +18,7 @@ from statistics import mean, stdev
 from .analysis import analyze
 from .iv import LIMIT_A, characterize
 from .cli import validate
-from .drivers import K2450, TSL570, StopRun, connect, require
+from .drivers import BIAS_TOLERANCE_V, K2450, TSL570, StopRun, connect, require
 
 
 def grid(start, stop, step):
@@ -87,7 +87,7 @@ def measure(a, x, laser, smu, folder, meta, simulated):
     require(abs(laser.monitor() + 5) <= 1, "当前激光器监测功率超出 −5 ± 1 dBm")
     require(not smu.on(), "请先关闭 2450 输出，程序将从零偏开始")
     limit = LIMIT_A
-    meta.update(limit_A=limit, bias_owner="program")
+    meta.update(limit_A=limit, bias_owner="program", bias_tolerance_V=BIAS_TOLERANCE_V)
     if not a.iv_only:
         print(f"{x[0]}–{x[-1]} nm · {len(x)} 点 × {a.repeats} 轮 × {a.samples} 读数", flush=True)
     if a.zero_bias:
@@ -96,7 +96,7 @@ def measure(a, x, laser, smu, folder, meta, simulated):
         print("光照 I–V 从 0 至 ±0.5 V，步进 0.05 V。")
         if not a.iv_only:
             print("推断出极性后取反偏 0.2 V，否则用 0 V。")
-    print("激光器保持 −5 dBm，源表限流 10 µA，任一读数绝对值达到 5 µA 即中止。")
+    print("激光器保持 −5 dBm，源表限流 10 µA，电流绝对值达到 5 µA 或源电压偏差超过 1 mV 即中止。")
     if not simulated:
         print("请核对接线、光路与器件额定值。实验过程中请勿操作面板。")
         require(input("确认开始请输入 RUN，其他输入取消 > ").strip() == "RUN", "取消测量")
@@ -111,7 +111,8 @@ def measure(a, x, laser, smu, folder, meta, simulated):
         writer.writerow(["utc", "scan", "point", "set_nm", "readback_nm", "laser_monitor_dbm",
                          "bias_set_V", "limit_A", "current_A", "within_point_sd_A"] +
                         [f"sample_{i+1}_A" for i in range(a.samples)] +
-                        [f"sample_{i+1}_ms" for i in range(a.samples)])
+                        [f"sample_{i+1}_ms" for i in range(a.samples)] +
+                        [f"sample_{i+1}_V" for i in range(a.samples)])
         try:
             smu.set_bias(0, limit)
             armed = True
@@ -126,7 +127,7 @@ def measure(a, x, laser, smu, folder, meta, simulated):
                 return []
             smu.level(volts, limit)
             time.sleep(settle)
-            meta["initial_current_A"] = smu.current(limit)
+            meta["initial_current_A"], meta["initial_readback_V"] = smu.sample(volts, limit)
             for run in range(1, a.repeats+1):
                 curve = []
                 laser.ready()
@@ -137,15 +138,17 @@ def measure(a, x, laser, smu, folder, meta, simulated):
                     actual = laser.tune(nm, settle)
                     p_dbm = laser.monitor()
                     require(abs(p_dbm + 5) <= 1.0, "激光器监测功率与设定相差超过 1 dB")
-                    values, durations = [], []
+                    values, durations, measured = [], [], []
                     for _ in range(a.samples):
                         started = time.monotonic()
-                        values.append(smu.current(limit))
+                        value, voltage = smu.sample(volts, limit)
+                        values.append(value)
+                        measured.append(voltage)
                         durations.append(round((time.monotonic() - started) * 1000, 3))
                     current = mean(values)
                     writer.writerow([timestamp(), run, j, nm, actual, p_dbm, volts, limit,
                                      current, stdev(values) if len(values) > 1 else "",
-                                     *values, *durations])
+                                     *values, *durations, *measured])
                     curve.append(current)
                     if j == 1 or j % max(1, len(x)//10) == 0 or j == len(x):
                         print(f"轮次 {run}/{a.repeats}  {j}/{len(x)}  {actual:.4f} nm  "

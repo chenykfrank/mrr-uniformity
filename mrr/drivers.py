@@ -116,6 +116,26 @@ class TSL570:
         return self.dbm(self.io.ask(":POW:ACT?"))
 
 
+READ_SCPI = ':READ? "defbuffer1", READ, SOUR, SOURSTAT'
+READ_TSP = ('local i = smu.measure.read(defbuffer1) '
+            'print(string.format("%.9g,%.9g,%d", i, defbuffer1.sourcevalues[defbuffer1.n], '
+            'defbuffer1.sourcestatuses[defbuffer1.n]))')
+BIAS_TOLERANCE_V = 0.001
+
+
+def parse_sample(reply, bias, limit):
+    """Check the measured voltage and source status of the same current sample."""
+    fields = reply.split(",")
+    require(len(fields) == 3, "2450 缺少同次电流、源电压回读或源状态")
+    value, voltage, flags = map(number, fields)
+    # Keithley 2450 source status: output on (128), measured source (8), optional sense (64).
+    require(flags in (136, 200), f"2450 源状态异常，检查限流、保护、输出及源回读，状态 {flags}")
+    require(abs(value) < 0.5 * limit, f"达到限流值的 50%，停止测量，读数 {value:.6g} A")
+    require(abs(voltage - bias) <= BIAS_TOLERANCE_V,
+            f"源电压偏差超过 1 mV，设定 {bias:.6g} V，实测 {voltage:.7g} V，电流 {value:.6g} A")
+    return value, voltage
+
+
 class K2450:
     def __init__(self, io):
         self.io = io
@@ -173,15 +193,17 @@ class K2450:
             ["smu.source.func = smu.FUNC_DC_VOLTAGE", "smu.measure.func = smu.FUNC_DC_CURRENT",
              "smu.measure.unit = smu.UNIT_AMP", "smu.measure.count = 1",
              "smu.measure.autorange = smu.ON", f"smu.source.level = {volts:.9g}",
-             "smu.source.range = 2", f"smu.source.ilimit.level = {amps:.9g}"]
+             "smu.source.range = 2", f"smu.source.ilimit.level = {amps:.9g}",
+             "smu.source.readback = smu.ON"]
             if self.tsp else
             [":SOUR:FUNC VOLT", ':SENS:FUNC "CURR"', ":SENS:CURR:UNIT AMP", ":SENS:COUN 1",
              ":SENS:CURR:RANG:AUTO ON", f":SOUR:VOLT {volts:.9g}",
-             ":SOUR:VOLT:RANG 2", f":SOUR:VOLT:ILIM {amps:.9g}"]
+             ":SOUR:VOLT:RANG 2", f":SOUR:VOLT:ILIM {amps:.9g}", ":SOUR:VOLT:READ:BACK ON"]
         )
         for command in commands:
             self.io.write(command)
         self.verify_functions()
+        require(self.flag(":SOUR:VOLT:READ:BACK?", "smu.source.readback"), "无法确认源电压回读已启用")
         self.verify_bias(volts, amps)
         if self.tsp:
             require(number(self.io.ask("print(eventlog.getcount(eventlog.SEV_ERROR))")) == 0,
@@ -205,12 +227,10 @@ class K2450:
         require(math.isclose(self.limit(), amps, rel_tol=1e-5, abs_tol=1e-12),
                 "源表限流回读与目标不符")
 
-    def current(self, limit):
+    def sample(self, bias, limit):
         require(self.on(), "源表输出已关闭")
-        value = number(self.query(":READ?", "smu.measure.read()"))
+        reply = self.io.ask(READ_TSP if self.tsp else READ_SCPI)
+        value, voltage = parse_sample(reply, bias, limit)
         tripped = self.flag(":SOUR:VOLT:ILIM:TRIP?", "smu.source.ilimit.tripped")
-        require(not tripped and abs(value) < 0.98 * limit,
-                f"触发限流或电流达到限值的 98%，读数 {value:.6g} A")
-        require(abs(value) < 0.5 * limit,
-                f"电流达到限值的 50%，停止测量，读数 {value:.6g} A")
-        return value
+        require(not tripped, f"触发限流，读数 {value:.6g} A")
+        return value, voltage

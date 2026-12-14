@@ -32,15 +32,16 @@ def characterize(smu, folder, settle):
     pairs, all_values, zeros, deviations = [], [], [], []
     with (folder / "iv.csv").open("x", newline="", buffering=1) as f:
         writer = csv.writer(f)
-        writer.writerow(["bias_set_V", "mean_A", "sd_A", "limit_A", "i1_A", "i2_A", "i3_A"])
+        writer.writerow(["bias_set_V", "mean_A", "sd_A", "limit_A", "i1_A", "i2_A", "i3_A",
+                         "v1_V", "v2_V", "v3_V"])
 
         def sample(v):
             smu.level(v, LIMIT_A)
             time.sleep(settle)
-            vals = [smu.current(LIMIT_A) for _ in range(3)]
+            vals, measured = zip(*(smu.sample(v, LIMIT_A) for _ in range(3)))
             all_values.extend(vals)
             deviations.append(stdev(vals))
-            writer.writerow([v, mean(vals), deviations[-1], LIMIT_A, *vals])
+            writer.writerow([v, mean(vals), deviations[-1], LIMIT_A, *vals, *measured])
             return mean(vals)
 
         zeros.append(sample(0))
