@@ -95,6 +95,37 @@ class ScanTests(unittest.TestCase):
         self.assertAlmostEqual(b.nm, 1310.4)
         self.assertFalse(any(cmd.startswith(":POW ") for cmd in b.history))
 
+    def test_explicit_zero_bias_records_timing_and_no_iv(self):
+        b = Bench(self.x)
+        self.a.zero_bias = True
+        self.a.samples = 3
+        self.measure(b)
+        self.assertEqual(self.meta["iv"]["decision"], "skipped_zero_bias")
+        self.assertEqual(self.meta["bias_v"], 0)
+        self.assertFalse((self.path / "iv.csv").exists())
+        self.assertIn(":OUTP ON", b.history)
+        self.assertFalse(b.on)
+        self.assertTrue(all(float(cmd.split()[1]) == 0 for cmd in b.history
+                            if cmd.startswith(":SOUR:VOLT ")))
+        with (self.path / "raw.csv").open() as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 2 * len(self.x))
+        for row in rows:
+            self.assertEqual(float(row["bias_set_V"]), 0)
+            for i in range(1, 4):
+                self.assertGreaterEqual(float(row[f"sample_{i}_ms"]), 0)
+
+    def test_explicit_zero_bias_still_aborts_and_restores(self):
+        self.a.zero_bias = True
+        self.a.samples = 3
+        b = Bench(self.x)
+        b.reading = lambda: 5e-6 if b.iteration else 0
+        with self.assertRaisesRegex(StopRun, "50%"):
+            self.measure(b)
+        self.assertEqual(b.history.count(":READ?"), 2)
+        self.assertFalse(b.on)
+        self.assertAlmostEqual(b.nm, 1310.4)
+
     def test_ambiguous_zero_bias(self):
         b = Bench(self.x)
         b.reading = lambda: b.voltage*1e-6 - 2e-7

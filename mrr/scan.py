@@ -46,7 +46,9 @@ def arguments(argv):
     p.add_argument("--samples", type=int, default=1, help="每点独立读数次数")
     p.add_argument("--settle-ms", type=int, default=100)
     p.add_argument("--match-nm", type=float, default=0.25)
-    p.add_argument("--iv-only", action="store_true", help="仅执行小信号光照 I–V，不扫波长")
+    bias = p.add_mutually_exclusive_group()
+    bias.add_argument("--iv-only", action="store_true", help="仅执行小信号光照 I–V，不扫波长")
+    bias.add_argument("--zero-bias", action="store_true", help="跳过 I–V，源表保持 0 V 输出扫谱")
     p.add_argument("--out", type=Path, default=Path("data"))
     a = p.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", a.ring):
@@ -54,8 +56,8 @@ def arguments(argv):
     if not (2 <= a.repeats <= 10 and 1 <= a.samples <= 20 and 10 <= a.settle_ms <= 10000
             and 0 < a.match_nm <= 1):
         p.error("检查轮数 2–10、每点读数 1–20、等待 10–10000 ms 及追踪窗口 0–1 nm")
-    if a.inspect and a.iv_only:
-        p.error("--inspect 不能同时执行 I–V")
+    if a.inspect and (a.iv_only or a.zero_bias):
+        p.error("--inspect 不能指定测量模式")
     return a
 
 
@@ -88,8 +90,13 @@ def measure(a, x, laser, smu, folder, meta, simulated):
     meta.update(limit_A=limit, bias_owner="program")
     if not a.iv_only:
         print(f"{x[0]}–{x[-1]} nm · {len(x)} 点 × {a.repeats} 轮 × {a.samples} 读数", flush=True)
-    print("光照 I–V：0 至 ±0.5 V，步进 0.05 V，限流 10 µA，任一读数绝对值达到 5 µA 即中止。")
-    print("激光器保持 −5 dBm。推断出极性后取反偏 0.2 V，否则用 0 V。")
+    if a.zero_bias:
+        print("跳过 I–V。源表将接通输出并保持 0 V。")
+    else:
+        print("光照 I–V 从 0 至 ±0.5 V，步进 0.05 V。")
+        if not a.iv_only:
+            print("推断出极性后取反偏 0.2 V，否则用 0 V。")
+    print("激光器保持 −5 dBm，源表限流 10 µA，任一读数绝对值达到 5 µA 即中止。")
     if not simulated:
         print("请核对接线、光路与器件额定值。实验过程中请勿操作面板。")
         require(input("确认开始请输入 RUN，其他输入取消 > ").strip() == "RUN", "取消测量")
@@ -103,14 +110,18 @@ def measure(a, x, laser, smu, folder, meta, simulated):
         writer = csv.writer(f)
         writer.writerow(["utc", "scan", "point", "set_nm", "readback_nm", "laser_monitor_dbm",
                          "bias_set_V", "limit_A", "current_A", "within_point_sd_A"] +
-                        [f"sample_{i+1}_A" for i in range(a.samples)])
+                        [f"sample_{i+1}_A" for i in range(a.samples)] +
+                        [f"sample_{i+1}_ms" for i in range(a.samples)])
         try:
             smu.set_bias(0, limit)
             armed = True
             smu.output(True)
-            meta["iv"] = characterize(smu, folder, settle)
+            if a.zero_bias:
+                meta["iv"] = dict(decision="skipped_zero_bias", selected_V=0.0, forward_sign=None)
+            else:
+                meta["iv"] = characterize(smu, folder, settle)
+                print("I–V", json.dumps(meta["iv"], ensure_ascii=False), flush=True)
             volts = meta["bias_v"] = meta["iv"]["selected_V"]
-            print("I–V", json.dumps(meta["iv"], ensure_ascii=False), flush=True)
             if a.iv_only:
                 return []
             smu.level(volts, limit)
@@ -126,10 +137,15 @@ def measure(a, x, laser, smu, folder, meta, simulated):
                     actual = laser.tune(nm, settle)
                     p_dbm = laser.monitor()
                     require(abs(p_dbm + 5) <= 1.0, "激光器监测功率与设定相差超过 1 dB")
-                    values = [smu.current(limit) for _ in range(a.samples)]
+                    values, durations = [], []
+                    for _ in range(a.samples):
+                        started = time.monotonic()
+                        values.append(smu.current(limit))
+                        durations.append(round((time.monotonic() - started) * 1000, 3))
                     current = mean(values)
                     writer.writerow([timestamp(), run, j, nm, actual, p_dbm, volts, limit,
-                                     current, stdev(values) if len(values) > 1 else "", *values])
+                                     current, stdev(values) if len(values) > 1 else "",
+                                     *values, *durations])
                     curve.append(current)
                     if j == 1 or j % max(1, len(x)//10) == 0 or j == len(x):
                         print(f"轮次 {run}/{a.repeats}  {j}/{len(x)}  {actual:.4f} nm  "
