@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mrr-uniformity"
+version = "0.1.0"
+description = "Read-only LAN preflight for a microring spectrometer bench"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+mrr-check = "mrr.cli:main"
+
+[tool.setuptools]
+packages = ["mrr"]

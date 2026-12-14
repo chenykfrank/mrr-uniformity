@@ -1,0 +1,8 @@
+# 复制为 lab.toml，填写面板实际值。0 表示未填写，不能直接运行。
+laser_ip = ""
+laser_port = 0
+smu_ip = ""
+smu_port = 5025
+timeout = 3.0
+# 可选，填写 Mac 有线网卡 IPv4 及前缀，以检查网段并绑定源地址
+# local = "192.168.50.10/24"
